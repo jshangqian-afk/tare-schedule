@@ -290,6 +290,9 @@
       margin-top: 26px;
     }
     .dialog-actions .btn { min-height: 64px; min-width: 180px; font-size: 20px; }
+    /* 選択肢が3つ以上のときは折り返す(押し直しの確認) */
+    .dialog-actions { flex-wrap: wrap; }
+    .dialog-list { margin: 8px 0 12px 1.2em; font-size: 20px; line-height: 1.6; }
 
     /* 送信中:画面全体を覆って、終わるまで何も押せないようにする */
     .saving-box {
@@ -945,6 +948,79 @@
       + '</dl>';
   }
 
+  // 同じ日の記録を、1回の記録(同じ記録日時)ごとにまとめる
+  function groupDayRecords(list) {
+    const groups = [];
+    (list || []).forEach(r => {
+      let g = groups.find(x => x.recordedAt === r.recordedAt && x.pattern === r.pattern);
+      if (!g) { g = { recordedAt: r.recordedAt, pattern: r.pattern, startTime: r.startTime, items: [] }; groups.push(g); }
+      g.items.push(r);
+    });
+    return groups;
+  }
+
+  function groupLabel(g) {
+    const tares = g.items.map(r => r.tareType).join('');
+    const t = String(g.recordedAt || '').slice(11, 16);
+    return g.pattern + ' ' + tares + '(' + g.startTime + ' スタート' + (t ? '・' + t + ' 記録' : '') + ')';
+  }
+
+  // 記録してから何分たったか(分からなければ null)
+  function minutesSince(recordedAt) {
+    const m = String(recordedAt || '').match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/);
+    if (!m) return null;
+    const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime();
+    return Math.round((Date.now() - t) / 60000);
+  }
+
+  // すでに記録がある日に押したときの確認。送り直す内容を返す(やめたら null)
+  async function askDayConflict(res) {
+    const groups = groupDayRecords(res.existing);
+    const over = res.code === 'over_limit';
+    const recent = groups.some(g => { const m = minutesSince(g.recordedAt); return m !== null && m <= 30; });
+    const list = '<ul class="dialog-list">' + groups.map(g => '<li>' + escapeAttr(groupLabel(g)) + '</li>').join('') + '</ul>';
+    let html = '<p>' + escapeAttr(res.productionDate) + ' は、すでに次の記録があります。</p>' + list
+      + '<p>今回: ' + escapeAttr(state.pattern + ' ' + state.tareTypes.join('')) + '(' + escapeAttr(state.startTime) + ' スタート)</p>';
+    if (res.code === 'stale') {
+      html = '<div class="dialog-note warn">取り消そうとした記録は、すでに取り消されています。今の記録を確かめてください。</div>' + html;
+    }
+    if (over) {
+      html += '<div class="dialog-note warn">1日に炊けるのは2バッチまでです。このままでは記録を足せません。'
+        + '前の記録が押し間違いなら、取り消してこの内容で記録し直してください。</div>';
+    } else if (recent) {
+      html += '<div class="dialog-note warn">少し前に記録しています。押し直しなら「取り消して記録し直す」を選んでください。</div>';
+    }
+    // 取り消したあと、この日の記録がどうなるか(取り消してよいか判断できるように)
+    const nowLabel = state.pattern + ' ' + state.tareTypes.join('');
+    const after = keep => {
+      const parts = keep.map(g => g.pattern + ' ' + g.items.map(r => r.tareType).join('')).concat([nowLabel]);
+      const n = keep.reduce((t, g) => t + g.items.length, 0) + state.tareTypes.length;
+      return parts.join(' と ') + '(' + n + 'バッチ)';
+    };
+    const options = groups.map(g => ({ ids: g.items.map(r => r.id), label: groupLabel(g), keep: groups.filter(x => x !== g) }))
+      .filter(o => o.keep.reduce((t, g) => t + g.items.length, 0) + state.tareTypes.length <= res.limit);
+    if (groups.length > 1) options.push({ ids: groups.reduce((a, g) => a.concat(g.items.map(r => r.id)), []), label: '全部', keep: [] });
+    if (options.length) {
+      html += '<p>取り消して記録し直すと、この日の記録は次のようになります。</p><ul class="dialog-list">'
+        + options.map(o => '<li>' + escapeAttr(o.label === '全部' ? '全部取り消す' : o.label + ' を取り消す')
+          + ' → ' + escapeAttr(after(o.keep)) + '</li>').join('') + '</ul>'
+        + '<div class="dialog-note">実際に作ったものと合わないときは「やめる」を押し、タレやパターンを直してからもう一度押してください。</div>';
+    }
+    html += '<div class="dialog-note">取り消した記録は消えずに「取消済み記録」シートに残ります。</div>';
+    // 同じスタート時刻の記録があるときは、2回目ではありえないので「2回目」は出さない
+    const sameStart = groups.some(g => g.startTime === state.startTime);
+    const buttons = [{ label: 'やめる', value: null, cls: 'btn-secondary' }];
+    if (!over && !sameStart) buttons.push({ label: '2回目の製造として記録する', value: { confirmSecond: true }, cls: 'btn-success' });
+    options.forEach(o => {
+      buttons.push({
+        label: (o.label === '全部' ? '全部' : (groups.length > 1 ? o.label + ' を' : '前の記録を')) + '取り消して記録し直す',
+        value: { replaceIds: o.ids, confirmSecond: true },
+        cls: 'btn-danger'
+      });
+    });
+    return showDialog({ title: over ? '1日の上限(2バッチ)をこえます' : 'この日はすでに記録があります', tone: 'warn', html, buttons });
+  }
+
   // 製造の内容を1つの文字列にする(時刻表と入力の一致、二度押しの判定に使う)
   function inputKey(date, pattern, startTime, tareTypes) {
     return [date, pattern, startTime, tareTypes.join(',')].join('|');
@@ -955,6 +1031,16 @@
       return JSON.parse(localStorage.getItem(STORAGE_KEYS.submitted) || '[]');
     } catch (e) {
       return [];
+    }
+  }
+
+  // 取り消した製造IDを含む「記録済み」の控えを消す
+  function forgetSubmitted(ids) {
+    try {
+      const list = loadSubmitted().filter(s => !(s.ids || []).some(id => ids.includes(id)));
+      localStorage.setItem(STORAGE_KEYS.submitted, JSON.stringify(list));
+    } catch (e) {
+      console.warn('localStorage 保存に失敗:', e);
     }
   }
 
@@ -1250,19 +1336,38 @@
       btn.disabled = true;
       showSaving(true);
       try {
-        const [json] = await Promise.all([
-          apiPost({
-            action:    'saveProduction',
-            productionDate: state.productionDate,
-            pattern:   state.pattern,
-            startTime: state.startTime,
-            tareTypes: state.tareTypes
-          }),
-          // 一瞬で消えると記録されたか分からないので、最低0.8秒は表示する
-          new Promise(r => setTimeout(r, 800))
-        ]);
+        const send = async extra => {
+          const [res] = await Promise.all([
+            apiPost(Object.assign({
+              action:    'saveProduction',
+              productionDate: state.productionDate,
+              pattern:   state.pattern,
+              startTime: state.startTime,
+              tareTypes: state.tareTypes,
+              clientVer: 2
+            }, extra || {})),
+            // 一瞬で消えると記録されたか分からないので、最低0.8秒は表示する
+            new Promise(r => setTimeout(r, 800))
+          ]);
+          return res;
+        };
+        let json = await send();
+        // 同じ日にすでに記録があるとき(2回目か、押し直しかを選んでもらう)。選んでいる間に変わったら、もう一度聞く
+        let replaced = [];
+        while (!json.success && ['exists', 'over_limit', 'stale'].includes(json.code)) {
+          showSaving(false);
+          const extra = await askDayConflict(json);
+          if (!extra) {
+            await showDialog({ title: '記録しませんでした', html: '<p>今回の内容は記録していません。</p>' });
+            return;
+          }
+          replaced = extra.replaceIds || [];
+          showSaving(true);
+          json = await send(extra);
+        }
         if (!json.success) throw new Error(json.error || '保存に失敗しました');
         const ids = json.productionIds || [];
+        if (replaced.length) forgetSubmitted(replaced);
         rememberSubmitted(key, ids);
         showSaving(false);
         await showDialog({ title: '記録しました', tone: 'done',

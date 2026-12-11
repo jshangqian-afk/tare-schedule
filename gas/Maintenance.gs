@@ -107,6 +107,44 @@ function purge20261028Duplicate() {
   return purgeOneDuplicate_('20261028-001', '①', 'B');
 }
 
+/** 2026-11-26:実際は B → A の2回(本人確認 12/01)。② の2回目 B は誤り。② の1回目 B と ① A を残す。 */
+function purge20261126Duplicate() {
+  return purgeOneDuplicate_('20261126-002', '②', 'B');
+}
+
+/**
+ * 2026-12-01:1日の上限は2回(本人確認)。①で押したあと②で押し直した二重記録5件を取り消す。
+ * どれも同じ日に ② が別にあり、② の1回目が ① と同じタレ。① の方が重複。
+ * 1件でも想定(製造日・パターン・回数・タレ、同じ日の ② の有無)と違えば、何も消さずに止まる。
+ * 控えは purgeProductionIds が1回だけ作る(製造実績・原材料出庫)。
+ */
+function purge20261201Duplicates() {
+  const targets = [
+    { id: '20261007-001', date: '2026-10-07', tare: 'B' },
+    { id: '20261105-001', date: '2026-11-05', tare: 'A' },
+    { id: '20261109-001', date: '2026-11-09', tare: 'A' },
+    { id: '20261119-001', date: '2026-11-19', tare: 'A' },
+    { id: '20261125-001', date: '2026-11-25', tare: 'C' }
+  ];
+  const prod = getSheet('製造実績');
+  const rows = prod.getRange(2, 1, prod.getLastRow() - 1, 5).getValues();
+  targets.forEach(t => {
+    const hit = rows.filter(r => String(r[1]).trim() === t.id);
+    if (hit.length !== 1 || normDate_(hit[0][0]) !== t.date
+        || String(hit[0][2]) !== '①' || String(hit[0][4]) !== t.tare) {
+      throw new Error(t.id + ' が想定と違うため中止しました: ' + JSON.stringify(hit));
+    }
+    const sameDay2 = rows.filter(r => normDate_(r[0]) === t.date && String(r[2]) === '②');
+    const first = sameDay2.filter(r => String(r[3]) === '1');
+    if (sameDay2.length !== 2 || first.length !== 1 || String(first[0][4]) !== t.tare) {
+      throw new Error(t.date + ' の ② が想定と違うため中止しました: ' + JSON.stringify(sameDay2));
+    }
+  });
+  const result = purgeProductionIds(targets.map(t => t.id));
+  Logger.log(JSON.stringify(result));
+  return result;
+}
+
 /** 原材料マスターをタレ種類×原材料名で一意化(最初の1件を残す)。 */
 function dedupeMasterSheet_() {
   const sheet = getSheet('原材料マスター');
