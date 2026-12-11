@@ -646,7 +646,7 @@
     <div id="sk-recent">読み込み中…</div>
   </div>
   <div class="sk-block">
-    <span class="sk-label" style="margin-right:10px">この端末の名前</span>
+    <span class="sk-label" style="margin-right:10px">この端末の名前（人の名前は書かない）</span>
     <input id="sk-device" class="sk-device" maxlength="30" placeholder="例: タレ場iPad">
   </div>
 </div>
@@ -986,7 +986,9 @@
     });
   }
 
-  function showSaving(on) {
+  function showSaving(on, title) {
+    const t = document.querySelector('#saving-overlay .saving-title');
+    if (t) t.textContent = title || '記録しています…';
     document.getElementById('saving-overlay').hidden = !on;
   }
 
@@ -1307,8 +1309,18 @@
   // ============================================================
   const sk = { items: [], itemId: '', count: 1, maxPerDay: 3, backDays: 7, today: '', recent: [] };
 
-  function skStore(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* 保存できない端末でも記録はできる */ } }
-  function skRead(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  const skMem = {};   // localStorage が使えない端末のための控え
+  function skStore(k, v) { if (v === null) delete skMem[k]; else skMem[k] = v; try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* メモリの控えで続ける */ } }
+  function skRead(k) { try { return localStorage.getItem(k) || skMem[k] || ''; } catch (e) { return skMem[k] || ''; } }
+  // 送信途中の記録の控え {requestId, date, count, name, savedAt}（7日を過ぎたものは捨てる）
+  function skPending() {
+    try {
+      const p = JSON.parse(skRead(SK_STORAGE.pending) || 'null');
+      if (!p || !p.requestId) return null;
+      if (Date.now() - (p.savedAt || 0) > 7 * 86400000) { skStore(SK_STORAGE.pending, null); return null; }
+      return p;
+    } catch (e) { skStore(SK_STORAGE.pending, null); return null; }
+  }
   function skNewRequestId() { return 'sk-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
   function skDateLabel(ymd) { const p = String(ymd || '').split('-'); return p.length === 3 ? Number(p[1]) + '月' + Number(p[2]) + '日' : ymd; }
   function skAddDays(ymd, n) { const p = ymd.split('-').map(Number); const d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + n)); return d.toISOString().slice(0, 10); }
@@ -1318,8 +1330,10 @@
     document.getElementById('main-screen').style.display = 'none';
     document.getElementById('shikomi-screen').style.display = '';
     document.getElementById('sk-device').value = skRead(SK_STORAGE.device);
+    sk.count = 1;
+    document.getElementById('sk-date').value = '';   // 開くたびに今日・1回に戻す
     await skLoad();
-    const pending = skRead(SK_STORAGE.pending);
+    const pending = skPending();
     if (pending) await skCheckPending(pending);
   }
 
@@ -1364,7 +1378,7 @@
     box.innerHTML = '<table class="sk-table"><tr><th>出来上がった日</th><th>品目</th><th>回数</th><th>記録した時刻</th><th>端末</th><th></th></tr>'
       + sk.recent.map(r => '<tr class="' + (r.state === '取消' ? 'cancelled' : '') + '"><td>' + escapeAttr(skDateLabel(r.date)) + '</td><td>' + escapeAttr(r.name)
         + '</td><td>' + escapeAttr(r.count + '回（' + r.total + r.unit + '）') + '</td><td>' + escapeAttr(String(r.recordedAt).slice(5, 16)) + '</td><td>' + escapeAttr(r.device || '')
-        + '</td><td>' + (r.state === '取消' ? '<span class="sk-badge">取消</span>' : '<button class="btn btn-secondary" style="min-height:44px" data-cancel="' + escapeAttr(r.id) + '">取り消す</button>')
+        + '</td><td>' + (r.state === '取消' ? '<span class="sk-badge">取消</span>' : String(r.recordedAt).slice(0, 10) < skAddDays(sk.today, -7) ? '<span class="sk-badge">7日を過ぎました</span>' : '<button class="btn btn-secondary" style="min-height:44px" data-cancel="' + escapeAttr(r.id) + '">取り消す</button>')
         + '</td></tr>').join('') + '</table>';
   }
 
@@ -1381,21 +1395,36 @@
   }
 
   async function skSubmit() {
+    // 前の送信の結果がまだ分からないときは、先に確かめる（新しく送らない）
+    const pending = skPending();
+    if (pending) { await skCheckPending(pending); return; }
     const date = document.getElementById('sk-date').value;
-    if (!sk.itemId || !date) return;
+    if (!sk.itemId || !sk.today) {
+      await showDialog({ title: '読み込めていません', tone: 'warn', html: '<p>「メイン画面に戻る」を押して、もう一度「仕込み記録」を開いてください。</p>' });
+      return;
+    }
+    if (!date) {
+      await showDialog({ title: '日付を選んでください', tone: 'warn', html: '<p>「出来上がった日」を選んでください。</p>' });
+      return;
+    }
+    if (!document.getElementById('sk-device').value.trim()) {
+      await showDialog({ title: 'この端末の名前を入れてください', tone: 'warn', html: '<p>画面のいちばん下の「この端末の名前」に、例えば「タレ場iPad」と入れてください（人の名前は入れません）。一度入れれば次からは不要です。</p>' });
+      return;
+    }
     const it = skItem();
     const recentList = sk.recent.filter(r => r.state === '有効' && r.itemId === sk.itemId && r.date >= skAddDays(date, -3) && r.date <= skAddDays(date, 3));
     const ok = await showDialog({
       title: 'この内容で仕込みを記録しますか?',
       html: '<p class="sk-big-date">' + escapeAttr(skDateLabel(date)) + (date !== sk.today ? '（今日ではありません）' : '') + '</p>'
         + '<p style="font-size:20px">' + escapeAttr(it.name) + ' ' + sk.count + '回 → 出来上がり ' + escapeAttr(it.perBatch * sk.count + it.unit) + '</p>'
-        + (recentList.length ? '<div class="dialog-note warn">近い日の記録: ' + recentList.map(r => escapeAttr(skDateLabel(r.date) + ' ' + r.count + '回（' + String(r.recordedAt).slice(5, 16) + ' 記録）')).join('、') + '<br>同じ仕込みなら記録しないでください。</div>' : ''),
-      buttons: [{ label: 'やめる', value: false, cls: 'btn-secondary' }, { label: recentList.length ? '別の仕込みとして記録する' : '記録する', value: true, cls: 'btn-success' }]
+        + (recentList.length ? '<div class="dialog-note warn">近い日（前後3日）の記録: ' + recentList.map(r => escapeAttr(skDateLabel(r.date) + ' ' + r.count + '回（' + String(r.recordedAt).slice(5, 16) + ' 記録）')).join('、') + '<br>同じ仕込みなら記録しないでください。</div>'
+          : '<div class="dialog-note">近い日（前後3日）の記録はありません。</div>'),
+      buttons: [{ label: recentList.length ? '別の仕込みとして記録する' : '記録する', value: true, cls: 'btn-success' }, { label: 'やめる', value: false, cls: 'btn-secondary' }]
     });
     if (!ok) return;
     skStore(SK_STORAGE.device, document.getElementById('sk-device').value.trim());
     const requestId = skNewRequestId();
-    skStore(SK_STORAGE.pending, requestId);
+    skStore(SK_STORAGE.pending, JSON.stringify({ requestId, date, count: sk.count, name: it.name, savedAt: Date.now() }));
     showSaving(true);
     try {
       let res = await skSend(recentList.length ? { confirmOther: true } : null, requestId);
@@ -1404,7 +1433,7 @@
         showSaving(false);
         const again = await showDialog({ title: '近い日に記録があります', tone: 'warn',
           html: '<p>' + (res.existing || []).map(r => escapeAttr(skDateLabel(r.date) + ' ' + r.count + '回（' + String(r.recordedAt).slice(5, 16) + ' 記録）')).join('<br>') + '</p><div class="dialog-note warn">同じ仕込みなら記録しないでください。</div>',
-          buttons: [{ label: 'やめる', value: false, cls: 'btn-secondary' }, { label: '別の仕込みとして記録する', value: true, cls: 'btn-success' }] });
+          buttons: [{ label: '別の仕込みとして記録する', value: true, cls: 'btn-success' }, { label: 'やめる', value: false, cls: 'btn-secondary' }] });
         if (!again) { skStore(SK_STORAGE.pending, null); return; }
         showSaving(true);
         res = await skSend({ confirmOther: true }, requestId);
@@ -1415,11 +1444,14 @@
       }
       skStore(SK_STORAGE.pending, null);
       showSaving(false);
+      sk.count = 1;
+      document.getElementById('sk-date').value = '';   // 次の記録は今日・1回から
       await showDialog({ title: '記録しました', tone: 'done', html: '<p>' + escapeAttr(skDateLabel(res.record.date) + ' ' + res.record.name + ' ' + res.record.count + '回') + '</p><div class="dialog-ids">' + escapeAttr(res.record.id) + '</div>' });
     } catch (e) {
       showSaving(false);
       // 通信の途中で止まったときは、記録できたかを確かめる（requestId は残したまま）
-      if (skRead(SK_STORAGE.pending) === requestId) await skCheckPending(requestId, e.message);
+      const p = skPending();
+      if (p && p.requestId === requestId) await skCheckPending(p, e.message);
       else await showDialog({ title: '記録できませんでした', tone: 'error', html: '<p>' + escapeAttr(e.message) + '</p>' });
     } finally {
       showSaving(false);
@@ -1427,17 +1459,35 @@
     }
   }
 
-  // 送信途中だった記録が入ったか確かめる
-  async function skCheckPending(requestId, errMsg) {
-    const res = await skLoad(requestId);
+  // 送信途中だった記録が入ったか確かめる（サーバーがまだ処理中のこともあるので、少しおいて3回まで）
+  async function skCheckPending(pending, errMsg) {
+    const requestId = pending.requestId;
+    const what = skDateLabel(pending.date) + ' ' + (pending.name || '') + ' ' + pending.count + '回';
+    let res = null;
+    showSaving(true, '記録できたか確かめています…（' + what + '）');
+    try {
+      // サーバーが順番待ち（最大20秒）のこともあるので、約30秒のあいだ確かめる
+      for (let i = 0; i < 4; i++) {
+        if (i) await new Promise(r => setTimeout(r, 8000));
+        res = await skLoad(requestId);
+        if (res && res.found) break;
+      }
+    } finally {
+      showSaving(false);
+    }
     if (res && res.found) {
       skStore(SK_STORAGE.pending, null);
-      await showDialog({ title: '記録できていました', tone: 'done', html: '<p>' + escapeAttr(skDateLabel(res.found.date) + ' ' + res.found.name + ' ' + res.found.count + '回（' + res.found.id + '）') + '</p><p>もう一度押す必要はありません。</p>' });
+      const f = res.found;
+      if (f.state === '取消') {
+        await showDialog({ title: '記録は入っていましたが、取り消されています', tone: 'warn', html: '<p>' + escapeAttr(skDateLabel(f.date) + ' ' + f.name + ' ' + f.count + '回（' + f.id + '）') + '</p><p>必要なら、もう一度記録してください。</p>' });
+      } else {
+        await showDialog({ title: '記録できていました', tone: 'done', html: '<p>' + escapeAttr(skDateLabel(f.date) + ' ' + f.name + ' ' + f.count + '回（' + f.id + '）') + '</p><p>もう一度押す必要はありません。</p>' });
+      }
     } else if (res) {
       skStore(SK_STORAGE.pending, null);
-      await showDialog({ title: '記録できませんでした', tone: 'error', html: '<p>' + escapeAttr(errMsg || '前回の記録は入っていません') + '</p><p>もう一度「仕込みを記録する」を押してください。</p>' });
+      await showDialog({ title: '記録は入っていないようです', tone: 'warn', html: '<p>前回の送信（' + escapeAttr(what) + '）は見つかりませんでした。' + escapeAttr(errMsg || '') + '</p><p>下の「最近の仕込み」に無いことを確かめてから、もう一度「仕込みを記録する」を押してください。</p>' });
     } else {
-      await showDialog({ title: '確かめられませんでした', tone: 'warn', html: '<p>通信を確かめてから、この画面を開き直してください。記録できたかを自動で確かめます。</p>' });
+      await showDialog({ title: '確かめられませんでした', tone: 'warn', html: '<p>前回の送信（' + escapeAttr(what) + '）が入ったか、まだ分かりません。</p><p>通信を確かめてから、もう一度「仕込みを記録する」を押してください。新しく送る前に、先に前回の分を確かめます。</p>' });
     }
   }
 
@@ -1446,8 +1496,8 @@
     if (!r) return;
     const reason = await showDialog({ title: 'この記録を取り消しますか?', tone: 'warn',
       html: '<p class="sk-big-date">' + escapeAttr(skDateLabel(r.date)) + '</p><p style="font-size:20px">' + escapeAttr(r.name + ' ' + r.count + '回（' + String(r.recordedAt).slice(5, 16) + ' 記録）') + '</p><p>取り消す理由を選んでください。記録は消えずに「取消」の印が付きます。</p>',
-      buttons: [{ label: 'やめる', value: null, cls: 'btn-secondary' }, { label: '押し間違い', value: '押し間違い', cls: 'btn-danger' },
-        { label: '二重に押した', value: '二重に押した', cls: 'btn-danger' }, { label: 'その他', value: 'その他', cls: 'btn-danger' }] });
+      buttons: [{ label: '押し間違い', value: '押し間違い', cls: 'btn-danger' }, { label: '二重に押した', value: '二重に押した', cls: 'btn-danger' },
+        { label: 'その他', value: 'その他', cls: 'btn-danger' }, { label: 'やめる', value: null, cls: 'btn-secondary' }] });
     if (!reason) return;
     showSaving(true);
     try {
@@ -1457,7 +1507,7 @@
       await showDialog({ title: '取り消しました', tone: 'done', html: '<p>' + escapeAttr(skDateLabel(r.date) + ' ' + r.name + ' ' + r.count + '回') + '</p>' });
     } catch (e) {
       showSaving(false);
-      await showDialog({ title: '取り消せませんでした', tone: 'error', html: '<p>' + escapeAttr(e.message) + '</p>' });
+      await showDialog({ title: '取り消せなかったかもしれません', tone: 'error', html: '<p>' + escapeAttr(e.message) + '</p><p>下の「最近の仕込み」で、取り消せたかを確かめてください。</p>' });
     } finally {
       showSaving(false);
       await skLoad();
@@ -1466,6 +1516,8 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-shikomi').addEventListener('click', skOpen);
+    // 送信途中の仕込み記録が残っていたら、ページを開いたときに知らせる（仕込み画面で確かめる）
+    if (skPending()) skOpen();
     document.getElementById('sk-back').addEventListener('click', () => {
       document.getElementById('shikomi-screen').style.display = 'none';
       document.getElementById('main-screen').style.display = '';

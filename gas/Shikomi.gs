@@ -29,7 +29,6 @@ const SK_ITEMS = {
 
 const SK_HEADERS = ['仕込みID', '仕込み日（出来上がった日）', '品目ID', '品名', '回数', '1回の出来上がり量', '出来上がり合計',
   '単位', '1回の材料', '記録日時', '状態', '取消日時', '取消の理由', 'requestId', '別の仕込みとして確認', '端末', 'メモ'];
-const SK_NUM_COLS = [5, 6, 7]; // E・F・G は数、ほかは文字
 
 function SK_json_(obj) { return jsonResponse(obj); }
 function SK_fail_(code, message, extra) {
@@ -52,8 +51,12 @@ function SK_setupSheet() {
   if (!sh) {
     sh = ss.insertSheet(SK_SHEET);
     if (sh.getMaxColumns() < SK_HEADERS.length) sh.insertColumnsAfter(sh.getMaxColumns(), SK_HEADERS.length - sh.getMaxColumns());
-    sh.getRange(1, 1, sh.getMaxRows(), SK_HEADERS.length).setNumberFormat('@');
-    SK_NUM_COLS.forEach(c => sh.getRange(2, c, sh.getMaxRows() - 1, 1).setNumberFormat('0.##'));
+    // 数の列（E・F・G）は書式を付けない（自動）。ほかは文字
+    sh.getRange(1, 1, sh.getMaxRows(), 4).setNumberFormat('@');
+    sh.getRange(1, 8, sh.getMaxRows(), SK_HEADERS.length - 7).setNumberFormat('@');
+    // K 列（状態）は「有効／取消」だけ（事務所が手で直すときの書き間違いを防ぐ）
+    sh.getRange(2, 11, sh.getMaxRows() - 1, 1).setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(['有効', '取消'], true).setAllowInvalid(false).build());
     sh.getRange(1, 1, 1, SK_HEADERS.length).setValues([SK_HEADERS]).setFontWeight('bold');
     sh.setFrozenRows(1);
   }
@@ -106,7 +109,7 @@ function SK_public_(x) {
 function saveShikomi(body) {
   const bad = SK_guard_(body);
   if (bad) return bad;
-  const item = SK_ITEMS[String(body.itemId || '')];
+  const item = Object.prototype.hasOwnProperty.call(SK_ITEMS, String(body.itemId || '')) ? SK_ITEMS[String(body.itemId)] : null;
   if (!item) return SK_fail_('bad_input', '品目が正しくありません');
   const count = Number(body.count);
   if (!(count >= 1 && count <= SK_MAX_PER_DAY && Math.floor(count) === count)) return SK_fail_('bad_input', '回数は1〜' + SK_MAX_PER_DAY + 'です');
@@ -116,7 +119,7 @@ function saveShikomi(body) {
     return SK_fail_('bad_input', '日付は今日から' + SK_BACK_DAYS + '日前までです');
   }
   const requestId = String(body.requestId || '').trim();
-  if (!requestId) return SK_fail_('bad_input', 'requestId がありません');
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(requestId)) return SK_fail_('bad_input', 'requestId が正しくありません');
 
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(SK_LOCK_MS)) return SK_fail_('busy', 'ほかの記録の保存中です。少し待ってから、もう一度押してください');
@@ -149,12 +152,20 @@ function saveShikomi(body) {
     const device = String(body.device || '').substring(0, 30).replace(/^[=+\-@]/, "'$&");
     const row = [id, date, String(body.itemId), item.name, count, item.perBatch, item.perBatch * count, item.unit, mat, now, '有効', '', '',
       requestId, near.length ? '○' : '', device, ''];
+    if (sh.getLastRow() + 1 > sh.getMaxRows()) {
+      // 行が足りなくなったら足して、文字の書式と状態の選択肢も付ける
+      const from = sh.getMaxRows() + 1;
+      sh.insertRowsAfter(sh.getMaxRows(), 500);
+      sh.getRange(from, 1, 500, 4).setNumberFormat('@');
+      sh.getRange(from, 8, 500, SK_HEADERS.length - 7).setNumberFormat('@');
+      sh.getRange(from, 11, 500, 1).setDataValidation(
+        SpreadsheetApp.newDataValidation().requireValueInList(['有効', '取消'], true).setAllowInvalid(false).build());
+    }
     sh.getRange(sh.getLastRow() + 1, 1, 1, row.length).setValues([row]);
     return SK_json_({ success: true, record: SK_public_({ id: id, date: date, itemId: body.itemId, name: item.name, count: count,
       total: item.perBatch * count, unit: item.unit, recordedAt: now, state: '有効', cancelledAt: '', reason: '', requestId: requestId, device: device }) });
   } finally {
-    SpreadsheetApp.flush();
-    lock.releaseLock();
+    try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
   }
 }
 
@@ -181,8 +192,7 @@ function cancelShikomi(body) {
     x.state = '取消'; x.cancelledAt = now; x.reason = reason;
     return SK_json_({ success: true, record: SK_public_(x) });
   } finally {
-    SpreadsheetApp.flush();
-    lock.releaseLock();
+    try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
   }
 }
 
