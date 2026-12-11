@@ -294,6 +294,25 @@
     .dialog-actions { flex-wrap: wrap; }
     .dialog-list { margin: 8px 0 12px 1.2em; font-size: 20px; line-height: 1.6; }
 
+    /* 仕込み記録（中間材）: 製造開始とは別の入口。タレの色分けと混ざらない茶色 */
+    .header-right { display: flex; align-items: center; gap: 20px; }
+    .btn-shikomi { min-height: 48px; padding: 0 18px; font-size: 16px; font-weight: 700; border-radius: 8px;
+      background: #FFF7ED; color: #7C2D12; border: 2px solid #9A3412; cursor: pointer; }
+    .sk-block { margin: 0 0 22px; }
+    .sk-label { font-size: 16px; font-weight: 700; margin-bottom: 8px; }
+    .sk-choices { display: flex; gap: 14px; flex-wrap: wrap; }
+    .sk-choice { min-width: 140px; min-height: 64px; font-size: 22px; font-weight: 700; border-radius: 10px;
+      border: 2px solid #D6D3D1; background: white; color: #333; cursor: pointer; }
+    .sk-choice.selected { border-color: #9A3412; background: #FFEDD5; color: #7C2D12; }
+    .sk-date { font-size: 22px; min-height: 52px; padding: 0 12px; border: 2px solid #D6D3D1; border-radius: 8px; }
+    .sk-date-warn { color: #DC2626; font-weight: 700; font-size: 18px; margin-left: 12px; }
+    .sk-device { font-size: 16px; min-height: 44px; padding: 0 10px; border: 1px solid #D6D3D1; border-radius: 6px; width: 220px; }
+    .sk-table { width: 100%; border-collapse: collapse; font-size: 17px; }
+    .sk-table th, .sk-table td { border-bottom: 1px solid #E7E5E4; padding: 10px 8px; text-align: left; }
+    .sk-table tr.cancelled td { color: #A8A29E; }
+    .sk-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: #E7E5E4; color: #57534E; font-size: 14px; }
+    .sk-big-date { font-size: 28px; font-weight: 800; }
+
     /* 送信中:画面全体を覆って、終わるまで何も押せないようにする */
     .saving-box {
       background: white;
@@ -544,9 +563,12 @@
 <div id="main-screen" class="screen">
   <header>
     <h1>タレ製造スケジュール</h1>
-    <div class="current-time">
-      <span class="label">現在時刻</span>
-      <span id="current-time-display">--:--</span>
+    <div class="header-right">
+      <button id="btn-shikomi" class="btn-shikomi">仕込み記録</button>
+      <div class="current-time">
+        <span class="label">現在時刻</span>
+        <span id="current-time-display">--:--</span>
+      </div>
     </div>
   </header>
 
@@ -597,6 +619,38 @@
 </div>
 
 <!-- マスター管理画面 -->
+<!-- 仕込み記録（中間材）画面 -->
+<div id="shikomi-screen" class="screen" style="display:none">
+  <header>
+    <h1>仕込み記録（イカの塩辛など）</h1>
+    <button id="sk-back" class="btn btn-secondary">メイン画面に戻る</button>
+  </header>
+  <p style="margin-bottom:18px">仕込みが終わって、使えるようになったときに記録します。タレの「製造開始」とは別です。</p>
+  <div class="sk-block">
+    <div class="sk-label">品目</div>
+    <div id="sk-items" class="sk-choices"></div>
+  </div>
+  <div class="sk-block">
+    <div class="sk-label">回数</div>
+    <div id="sk-counts" class="sk-choices"></div>
+  </div>
+  <div class="sk-block">
+    <div class="sk-label">出来上がった日</div>
+    <input id="sk-date" type="date" class="sk-date"><span id="sk-date-warn" class="sk-date-warn"></span>
+  </div>
+  <div class="sk-block">
+    <button id="sk-submit" class="btn btn-success" style="min-height:64px;font-size:20px;padding:0 32px">仕込みを記録する</button>
+  </div>
+  <div class="sk-block">
+    <div class="sk-label">最近の仕込み</div>
+    <div id="sk-recent">読み込み中…</div>
+  </div>
+  <div class="sk-block">
+    <span class="sk-label" style="margin-right:10px">この端末の名前</span>
+    <input id="sk-device" class="sk-device" maxlength="30" placeholder="例: タレ場iPad">
+  </div>
+</div>
+
 <div id="master-screen" class="screen" style="display:none">
   <header>
     <h1>原材料マスター管理</h1>
@@ -695,6 +749,11 @@
 
   // GAS WebApp URL (Phase 2)
   const GAS_URL = 'https://script.google.com/macros/s/AKfycbz61IhIdwaO_cHSaZAh1yiEf2AilOncis9_o66GaGhNt9e72OCqSUpM7uNvg8qCZAKsuA/exec';
+
+  // 仕込み記録の合言葉（公開ページに書かれるので秘密ではない。古い画面や誤った呼び出しを弾く印）
+  const APP_KEY = 'sk-xHtCMVSYVy3zzuS1';
+  const SK_CLIENT_VERSION = 1;
+  const SK_STORAGE = { pending: 'sk_pending_request', device: 'sk_device' };
 
   // === 状態 ===
   let state = {
@@ -1242,6 +1301,181 @@
   }
 
   // === イベント登録 ===
+
+  // ============================================================
+  // 仕込み記録（中間材）。関数は sk で始める（予定表示の版に部品ごと移せるように）
+  // ============================================================
+  const sk = { items: [], itemId: '', count: 1, maxPerDay: 3, backDays: 7, today: '', recent: [] };
+
+  function skStore(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* 保存できない端末でも記録はできる */ } }
+  function skRead(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function skNewRequestId() { return 'sk-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
+  function skDateLabel(ymd) { const p = String(ymd || '').split('-'); return p.length === 3 ? Number(p[1]) + '月' + Number(p[2]) + '日' : ymd; }
+  function skAddDays(ymd, n) { const p = ymd.split('-').map(Number); const d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + n)); return d.toISOString().slice(0, 10); }
+
+  // 仕込み画面を開く（品目・最近の記録を読み、送信途中の記録があれば確かめる）
+  async function skOpen() {
+    document.getElementById('main-screen').style.display = 'none';
+    document.getElementById('shikomi-screen').style.display = '';
+    document.getElementById('sk-device').value = skRead(SK_STORAGE.device);
+    await skLoad();
+    const pending = skRead(SK_STORAGE.pending);
+    if (pending) await skCheckPending(pending);
+  }
+
+  async function skLoad(requestId) {
+    const box = document.getElementById('sk-recent');
+    try {
+      const res = await apiGet('getShikomi', requestId ? { limit: 10, requestId } : { limit: 10 });
+      if (!res.success) throw new Error(res.error || '読み込めませんでした');
+      sk.items = res.items || []; sk.maxPerDay = res.maxPerDay || 3; sk.backDays = res.backDays || 7; sk.today = res.today; sk.recent = res.recent || [];
+      if (!sk.itemId && sk.items.length) sk.itemId = sk.items[0].id;
+      skRenderForm();
+      skRenderRecent();
+      return res;
+    } catch (e) {
+      box.textContent = '読み込めませんでした: ' + e.message;
+      return null;
+    }
+  }
+
+  function skRenderForm() {
+    const items = document.getElementById('sk-items');
+    items.innerHTML = sk.items.map(it => '<button class="sk-choice' + (it.id === sk.itemId ? ' selected' : '') + '" data-id="' + escapeAttr(it.id) + '">'
+      + escapeAttr(it.name) + '<br><span style="font-size:14px">1回 ' + escapeAttr(it.perBatch + it.unit) + '</span></button>').join('');
+    const counts = document.getElementById('sk-counts');
+    let html = '';
+    for (let n = 1; n <= sk.maxPerDay; n++) html += '<button class="sk-choice' + (n === sk.count ? ' selected' : '') + '" data-n="' + n + '">' + n + '回</button>';
+    counts.innerHTML = html;
+    const date = document.getElementById('sk-date');
+    date.max = sk.today; date.min = skAddDays(sk.today, -sk.backDays);
+    if (!date.value) date.value = sk.today;
+    skDateWarn();
+  }
+
+  function skDateWarn() {
+    const v = document.getElementById('sk-date').value;
+    document.getElementById('sk-date-warn').textContent = v && v !== sk.today ? '今日ではありません（' + skDateLabel(v) + '）' : '';
+  }
+
+  function skRenderRecent() {
+    const box = document.getElementById('sk-recent');
+    if (!sk.recent.length) { box.textContent = 'まだ記録はありません'; return; }
+    box.innerHTML = '<table class="sk-table"><tr><th>出来上がった日</th><th>品目</th><th>回数</th><th>記録した時刻</th><th>端末</th><th></th></tr>'
+      + sk.recent.map(r => '<tr class="' + (r.state === '取消' ? 'cancelled' : '') + '"><td>' + escapeAttr(skDateLabel(r.date)) + '</td><td>' + escapeAttr(r.name)
+        + '</td><td>' + escapeAttr(r.count + '回（' + r.total + r.unit + '）') + '</td><td>' + escapeAttr(String(r.recordedAt).slice(5, 16)) + '</td><td>' + escapeAttr(r.device || '')
+        + '</td><td>' + (r.state === '取消' ? '<span class="sk-badge">取消</span>' : '<button class="btn btn-secondary" style="min-height:44px" data-cancel="' + escapeAttr(r.id) + '">取り消す</button>')
+        + '</td></tr>').join('') + '</table>';
+  }
+
+  function skItem() { return sk.items.find(it => it.id === sk.itemId) || { name: '', perBatch: 0, unit: '' }; }
+
+  // 送る（requestId を先に残し、結果が分かったら消す）
+  async function skSend(extra, requestId) {
+    const body = Object.assign({
+      action: 'saveShikomi', key: APP_KEY, clientVersion: SK_CLIENT_VERSION, requestId,
+      itemId: sk.itemId, count: sk.count, date: document.getElementById('sk-date').value,
+      device: document.getElementById('sk-device').value.trim()
+    }, extra || {});
+    return apiPost(body);
+  }
+
+  async function skSubmit() {
+    const date = document.getElementById('sk-date').value;
+    if (!sk.itemId || !date) return;
+    const it = skItem();
+    const recentList = sk.recent.filter(r => r.state === '有効' && r.itemId === sk.itemId && r.date >= skAddDays(date, -3) && r.date <= skAddDays(date, 3));
+    const ok = await showDialog({
+      title: 'この内容で仕込みを記録しますか?',
+      html: '<p class="sk-big-date">' + escapeAttr(skDateLabel(date)) + (date !== sk.today ? '（今日ではありません）' : '') + '</p>'
+        + '<p style="font-size:20px">' + escapeAttr(it.name) + ' ' + sk.count + '回 → 出来上がり ' + escapeAttr(it.perBatch * sk.count + it.unit) + '</p>'
+        + (recentList.length ? '<div class="dialog-note warn">近い日の記録: ' + recentList.map(r => escapeAttr(skDateLabel(r.date) + ' ' + r.count + '回（' + String(r.recordedAt).slice(5, 16) + ' 記録）')).join('、') + '<br>同じ仕込みなら記録しないでください。</div>' : ''),
+      buttons: [{ label: 'やめる', value: false, cls: 'btn-secondary' }, { label: recentList.length ? '別の仕込みとして記録する' : '記録する', value: true, cls: 'btn-success' }]
+    });
+    if (!ok) return;
+    skStore(SK_STORAGE.device, document.getElementById('sk-device').value.trim());
+    const requestId = skNewRequestId();
+    skStore(SK_STORAGE.pending, requestId);
+    showSaving(true);
+    try {
+      let res = await skSend(recentList.length ? { confirmOther: true } : null, requestId);
+      if (!res.success && res.code === 'recent') {
+        // 画面の一覧に無い近い記録がサーバーにあった
+        showSaving(false);
+        const again = await showDialog({ title: '近い日に記録があります', tone: 'warn',
+          html: '<p>' + (res.existing || []).map(r => escapeAttr(skDateLabel(r.date) + ' ' + r.count + '回（' + String(r.recordedAt).slice(5, 16) + ' 記録）')).join('<br>') + '</p><div class="dialog-note warn">同じ仕込みなら記録しないでください。</div>',
+          buttons: [{ label: 'やめる', value: false, cls: 'btn-secondary' }, { label: '別の仕込みとして記録する', value: true, cls: 'btn-success' }] });
+        if (!again) { skStore(SK_STORAGE.pending, null); return; }
+        showSaving(true);
+        res = await skSend({ confirmOther: true }, requestId);
+      }
+      if (!res.success) {
+        skStore(SK_STORAGE.pending, null);
+        throw new Error(res.error || '記録できませんでした');
+      }
+      skStore(SK_STORAGE.pending, null);
+      showSaving(false);
+      await showDialog({ title: '記録しました', tone: 'done', html: '<p>' + escapeAttr(skDateLabel(res.record.date) + ' ' + res.record.name + ' ' + res.record.count + '回') + '</p><div class="dialog-ids">' + escapeAttr(res.record.id) + '</div>' });
+    } catch (e) {
+      showSaving(false);
+      // 通信の途中で止まったときは、記録できたかを確かめる（requestId は残したまま）
+      if (skRead(SK_STORAGE.pending) === requestId) await skCheckPending(requestId, e.message);
+      else await showDialog({ title: '記録できませんでした', tone: 'error', html: '<p>' + escapeAttr(e.message) + '</p>' });
+    } finally {
+      showSaving(false);
+      await skLoad();
+    }
+  }
+
+  // 送信途中だった記録が入ったか確かめる
+  async function skCheckPending(requestId, errMsg) {
+    const res = await skLoad(requestId);
+    if (res && res.found) {
+      skStore(SK_STORAGE.pending, null);
+      await showDialog({ title: '記録できていました', tone: 'done', html: '<p>' + escapeAttr(skDateLabel(res.found.date) + ' ' + res.found.name + ' ' + res.found.count + '回（' + res.found.id + '）') + '</p><p>もう一度押す必要はありません。</p>' });
+    } else if (res) {
+      skStore(SK_STORAGE.pending, null);
+      await showDialog({ title: '記録できませんでした', tone: 'error', html: '<p>' + escapeAttr(errMsg || '前回の記録は入っていません') + '</p><p>もう一度「仕込みを記録する」を押してください。</p>' });
+    } else {
+      await showDialog({ title: '確かめられませんでした', tone: 'warn', html: '<p>通信を確かめてから、この画面を開き直してください。記録できたかを自動で確かめます。</p>' });
+    }
+  }
+
+  async function skCancel(id) {
+    const r = sk.recent.find(x => x.id === id);
+    if (!r) return;
+    const reason = await showDialog({ title: 'この記録を取り消しますか?', tone: 'warn',
+      html: '<p class="sk-big-date">' + escapeAttr(skDateLabel(r.date)) + '</p><p style="font-size:20px">' + escapeAttr(r.name + ' ' + r.count + '回（' + String(r.recordedAt).slice(5, 16) + ' 記録）') + '</p><p>取り消す理由を選んでください。記録は消えずに「取消」の印が付きます。</p>',
+      buttons: [{ label: 'やめる', value: null, cls: 'btn-secondary' }, { label: '押し間違い', value: '押し間違い', cls: 'btn-danger' },
+        { label: '二重に押した', value: '二重に押した', cls: 'btn-danger' }, { label: 'その他', value: 'その他', cls: 'btn-danger' }] });
+    if (!reason) return;
+    showSaving(true);
+    try {
+      const res = await apiPost({ action: 'cancelShikomi', key: APP_KEY, clientVersion: SK_CLIENT_VERSION, id, reason });
+      if (!res.success) throw new Error(res.error || '取り消せませんでした');
+      showSaving(false);
+      await showDialog({ title: '取り消しました', tone: 'done', html: '<p>' + escapeAttr(skDateLabel(r.date) + ' ' + r.name + ' ' + r.count + '回') + '</p>' });
+    } catch (e) {
+      showSaving(false);
+      await showDialog({ title: '取り消せませんでした', tone: 'error', html: '<p>' + escapeAttr(e.message) + '</p>' });
+    } finally {
+      showSaving(false);
+      await skLoad();
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('btn-shikomi').addEventListener('click', skOpen);
+    document.getElementById('sk-back').addEventListener('click', () => {
+      document.getElementById('shikomi-screen').style.display = 'none';
+      document.getElementById('main-screen').style.display = '';
+    });
+    document.getElementById('sk-items').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) { sk.itemId = b.dataset.id; skRenderForm(); } });
+    document.getElementById('sk-counts').addEventListener('click', e => { const b = e.target.closest('[data-n]'); if (b) { sk.count = Number(b.dataset.n); skRenderForm(); } });
+    document.getElementById('sk-date').addEventListener('change', skDateWarn);
+    document.getElementById('sk-submit').addEventListener('click', skSubmit);
+    document.getElementById('sk-recent').addEventListener('click', e => { const b = e.target.closest('[data-cancel]'); if (b) skCancel(b.dataset.cancel); });
+  });
 
   document.addEventListener('DOMContentLoaded', () => {
     loadState();

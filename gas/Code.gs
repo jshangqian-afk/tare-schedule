@@ -8,6 +8,7 @@
  *   GET  ?action=getHistory&year=2026&month=05   月次集計取得
  *   POST { action: 'saveMaster', ... }           原材料マスター保存
  *   POST { action: 'saveProduction', ... }       製造実績保存 + 原材料自動出庫
+ *   GET  ?action=getShikomi / POST saveShikomi・cancelShikomi   仕込み記録（Shikomi.gs）
  */
 
 function doGet(e) {
@@ -16,6 +17,7 @@ function doGet(e) {
     switch (action) {
       case 'getMaster':  return getMaster();
       case 'getHistory': return getHistory(e.parameter);
+      case 'getShikomi': return getShikomi(e.parameter);   // 仕込み記録（Shikomi.gs）
       default:           return errorResponse('Unknown action: ' + action);
     }
   } catch (err) {
@@ -29,6 +31,8 @@ function doPost(e) {
     switch (body.action) {
       case 'saveMaster':     return saveMaster(body);
       case 'saveProduction': return saveProduction(body);
+      case 'saveShikomi':    return saveShikomi(body);     // 仕込み記録（Shikomi.gs）
+      case 'cancelShikomi':  return cancelShikomi(body);
       default:               return errorResponse('Unknown action: ' + body.action);
     }
   } catch (err) {
